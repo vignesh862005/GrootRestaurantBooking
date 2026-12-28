@@ -1,13 +1,16 @@
 ﻿
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
 using GrootRestaurant.API.Models;
 using GrootRestaurant.API.Data;
+using GrootRestaurant.API.DTOs.Reservations;
 
 namespace GrootRestaurant.API.Controllers
 {
     [ApiController]
     [Route("api/[controller]")]
+    [Authorize]
     public class ReservationsController : ControllerBase
     {
         private readonly ApplicationDbContext _context;
@@ -27,20 +30,106 @@ namespace GrootRestaurant.API.Controllers
         // Get all reservations
         // =====================================
         [HttpGet]
-        public async Task<ActionResult<IEnumerable<Reservation>>> GetReservations()
+        public async Task<ActionResult<IEnumerable<Reservation>>> GetReservations(
+            int pageNumber = 1,
+            int pageSize = 10,
+            string sortBy = "id",
+            bool descending = false)
         {
             _logger.LogInformation("Getting all reservations.");
 
-            var reservations = await _context.Reservations
+            if (pageNumber < 1 || pageSize < 1 || pageSize > 100)
+            {
+                return BadRequest("pageNumber must be at least 1 and pageSize must be between 1 and 100.");
+            }
+
+            var query = _context.Reservations
+                .AsNoTracking()
                 .Include(r => r.Customer)
                 .Include(r => r.RestaurantTable)
-                .ToListAsync();
+                .AsQueryable();
+
+            query = sortBy.ToLowerInvariant() switch
+            {
+                "customer" or "customername" => descending ? query.OrderByDescending(r => r.Customer!.FullName) : query.OrderBy(r => r.Customer!.FullName),
+                "table" or "tablenumber" => descending ? query.OrderByDescending(r => r.RestaurantTable!.TableNumber) : query.OrderBy(r => r.RestaurantTable!.TableNumber),
+                "date" or "reservationdatetime" => descending ? query.OrderByDescending(r => r.ReservationDateTime) : query.OrderBy(r => r.ReservationDateTime),
+                "status" => descending ? query.OrderByDescending(r => r.Status) : query.OrderBy(r => r.Status),
+                "id" => descending ? query.OrderByDescending(r => r.ReservationId) : query.OrderBy(r => r.ReservationId),
+                _ => null
+            };
+            if (query == null)
+            {
+                return BadRequest("Unsupported reservation sort field.");
+            }
+
+            var totalCount = await query.CountAsync();
+            var reservations = await query.Skip((pageNumber - 1) * pageSize).Take(pageSize).ToListAsync();
 
             _logger.LogInformation(
                 "Retrieved {Count} reservations.",
                 reservations.Count);
 
-            return Ok(reservations);
+            return Ok(new { Items = reservations, PageNumber = pageNumber, PageSize = pageSize, TotalCount = totalCount });
+        }
+
+        // GET: api/Reservations/search
+        [HttpGet("search")]
+        public async Task<ActionResult<IEnumerable<ReservationResponseDto>>> SearchReservations(
+            string? customerName = null,
+            DateTime? reservationDate = null,
+            string? tableNumber = null,
+            string? status = null)
+        {
+            var query = _context.Reservations
+                .AsNoTracking()
+                .Include(reservation => reservation.Customer)
+                .Include(reservation => reservation.RestaurantTable)
+                .AsQueryable();
+
+            if (!string.IsNullOrWhiteSpace(customerName))
+            {
+                query = query.Where(reservation =>
+                    reservation.Customer != null &&
+                    reservation.Customer.FullName.Contains(customerName));
+            }
+
+            if (reservationDate.HasValue)
+            {
+                var dayStart = reservationDate.Value.Date;
+                var dayEnd = dayStart.AddDays(1);
+                query = query.Where(reservation =>
+                    reservation.ReservationDateTime >= dayStart &&
+                    reservation.ReservationDateTime < dayEnd);
+            }
+
+            if (!string.IsNullOrWhiteSpace(tableNumber))
+            {
+                query = query.Where(reservation =>
+                    reservation.RestaurantTable != null &&
+                    reservation.RestaurantTable.TableNumber.Contains(tableNumber));
+            }
+
+            if (!string.IsNullOrWhiteSpace(status))
+            {
+                query = query.Where(reservation => reservation.Status == status);
+            }
+
+            var results = await query
+                .OrderBy(reservation => reservation.ReservationDateTime)
+                .Select(reservation => new ReservationResponseDto(
+                    reservation.ReservationId,
+                    reservation.CustomerId,
+                    reservation.Customer == null ? null : reservation.Customer.FullName,
+                    reservation.TableId,
+                    reservation.RestaurantTable == null ? null : reservation.RestaurantTable.TableNumber,
+                    reservation.ReservationDateTime,
+                    reservation.NumberOfGuests,
+                    reservation.Status,
+                    reservation.CreatedAt))
+                .ToListAsync();
+
+            return Ok(results);
         }
 
         // =====================================
@@ -66,7 +155,16 @@ namespace GrootRestaurant.API.Controllers
                 return NotFound("Reservation not found.");
             }
 
-            return Ok(reservation);
+            return Ok(new ReservationResponseDto(
+                reservation.ReservationId,
+                reservation.CustomerId,
+                reservation.Customer?.FullName,
+                reservation.TableId,
+                reservation.RestaurantTable?.TableNumber,
+                reservation.ReservationDateTime,
+                reservation.NumberOfGuests,
+                reservation.Status,
+                reservation.CreatedAt));
         }
 
         // =====================================
@@ -136,16 +234,13 @@ namespace GrootRestaurant.API.Controllers
         // =====================================
         [HttpPost]
         public async Task<ActionResult<Reservation>> CreateReservation(
-            Reservation reservation)
+            CreateReservationDto request)
         {
             _logger.LogInformation(
                 "Creating reservation for customer {CustomerId}.",
-                reservation.CustomerId);
+                request.CustomerId);
 
-            if (reservation.CustomerId <= 0 ||
-                reservation.TableId <= 0 ||
-                reservation.NumberOfGuests <= 0 ||
-                reservation.ReservationDateTime <= DateTime.UtcNow)
+            if (request.ReservationDateTime <= DateTime.UtcNow)
             {
                 _logger.LogWarning("Invalid reservation details.");
 
@@ -153,7 +248,7 @@ namespace GrootRestaurant.API.Controllers
             }
 
             var customer = await _context.Customers
-                .FindAsync(reservation.CustomerId);
+                .FindAsync(request.CustomerId);
 
             if (customer == null)
             {
@@ -161,7 +256,7 @@ namespace GrootRestaurant.API.Controllers
             }
 
             var table = await _context.RestaurantTables
-                .FindAsync(reservation.TableId);
+                .FindAsync(request.TableId);
 
             if (table == null)
             {
@@ -173,18 +268,18 @@ namespace GrootRestaurant.API.Controllers
                 return BadRequest("Restaurant table is not active.");
             }
 
-            if (reservation.NumberOfGuests > table.Capacity)
+            if (request.NumberOfGuests > table.Capacity)
             {
                 return BadRequest(
                     "Number of guests exceeds table capacity.");
             }
 
-            DateTime newStartTime = reservation.ReservationDateTime;
+            DateTime newStartTime = request.ReservationDateTime;
             DateTime newEndTime = newStartTime.AddHours(1);
 
             bool isAlreadyBooked = await _context.Reservations
                 .AnyAsync(r =>
-                    r.TableId == reservation.TableId &&
+                    r.TableId == request.TableId &&
                     r.Status != "Cancelled" &&
                     r.ReservationDateTime > newStartTime.AddHours(-1) &&
                     r.ReservationDateTime < newEndTime);
@@ -195,9 +290,15 @@ namespace GrootRestaurant.API.Controllers
                     "Restaurant table is already booked during this time.");
             }
 
-            reservation.ReservationId = 0;
-            reservation.Status = "Pending";
-            reservation.CreatedAt = DateTime.UtcNow;
+            var reservation = new Reservation
+            {
+                CustomerId = request.CustomerId,
+                TableId = request.TableId,
+                ReservationDateTime = request.ReservationDateTime,
+                NumberOfGuests = request.NumberOfGuests,
+                Status = "Pending",
+                CreatedAt = DateTime.UtcNow
+            };
 
             _context.Reservations.Add(reservation);
 
@@ -220,7 +321,7 @@ namespace GrootRestaurant.API.Controllers
         [HttpPut("{id}")]
         public async Task<IActionResult> UpdateReservation(
             int id,
-            Reservation updatedReservation)
+            UpdateReservationDto request)
         {
             var reservation = await _context.Reservations
                 .FirstOrDefaultAsync(r => r.ReservationId == id);
@@ -230,16 +331,13 @@ namespace GrootRestaurant.API.Controllers
                 return NotFound("Reservation not found.");
             }
 
-            if (updatedReservation.CustomerId <= 0 ||
-                updatedReservation.TableId <= 0 ||
-                updatedReservation.NumberOfGuests <= 0 ||
-                updatedReservation.ReservationDateTime <= DateTime.UtcNow)
+            if (request.ReservationDateTime <= DateTime.UtcNow)
             {
                 return BadRequest("Invalid reservation details.");
             }
 
             var customer = await _context.Customers
-                .FindAsync(updatedReservation.CustomerId);
+                .FindAsync(request.CustomerId);
 
             if (customer == null)
             {
@@ -247,7 +345,7 @@ namespace GrootRestaurant.API.Controllers
             }
 
             var table = await _context.RestaurantTables
-                .FindAsync(updatedReservation.TableId);
+                .FindAsync(request.TableId);
 
             if (table == null || !table.IsActive)
             {
@@ -255,19 +353,19 @@ namespace GrootRestaurant.API.Controllers
                     "Restaurant table does not exist or is inactive.");
             }
 
-            if (updatedReservation.NumberOfGuests > table.Capacity)
+            if (request.NumberOfGuests > table.Capacity)
             {
                 return BadRequest(
                     "Number of guests exceeds table capacity.");
             }
 
-            DateTime newStartTime = updatedReservation.ReservationDateTime;
+            DateTime newStartTime = request.ReservationDateTime;
             DateTime newEndTime = newStartTime.AddHours(1);
 
             bool isAlreadyBooked = await _context.Reservations
                 .AnyAsync(r =>
                     r.ReservationId != id &&
-                    r.TableId == updatedReservation.TableId &&
+                    r.TableId == request.TableId &&
                     r.Status != "Cancelled" &&
                     r.ReservationDateTime > newStartTime.AddHours(-1) &&
                     r.ReservationDateTime < newEndTime);
@@ -278,12 +376,12 @@ namespace GrootRestaurant.API.Controllers
                     "Restaurant table is already booked during this time.");
             }
 
-            reservation.CustomerId = updatedReservation.CustomerId;
-            reservation.TableId = updatedReservation.TableId;
+            reservation.CustomerId = request.CustomerId;
+            reservation.TableId = request.TableId;
             reservation.ReservationDateTime =
-                updatedReservation.ReservationDateTime;
+                request.ReservationDateTime;
             reservation.NumberOfGuests =
-                updatedReservation.NumberOfGuests;
+                request.NumberOfGuests;
 
             await _context.SaveChangesAsync();
 

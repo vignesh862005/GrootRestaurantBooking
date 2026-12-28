@@ -1,13 +1,17 @@
 ﻿
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
 using GrootRestaurant.API.Models;
 using GrootRestaurant.API.Data;
+using GrootRestaurant.API.DTOs.DiningRooms;
+using GrootRestaurant.API.DTOs.RestaurantTables;
 
 namespace GrootRestaurant.API.Controllers
 {
     [ApiController]
     [Route("api/[controller]")]
+    [Authorize(Roles = "Admin")]
     public class DiningRoomsController : ControllerBase
     {
         private readonly ApplicationDbContext _context;
@@ -20,13 +24,48 @@ namespace GrootRestaurant.API.Controllers
         // GET: api/DiningRooms
         // Get all dining rooms with their tables
         [HttpGet]
-        public async Task<ActionResult<IEnumerable<DiningRoom>>> GetDiningRooms()
+        public async Task<ActionResult<IEnumerable<DiningRoom>>> GetDiningRooms(
+            int pageNumber = 1,
+            int pageSize = 10,
+            string sortBy = "id",
+            bool descending = false)
         {
-            var rooms = await _context.DiningRooms
-                .Include(d => d.Tables)
+            if (pageNumber < 1 || pageSize < 1 || pageSize > 100)
+            {
+                return BadRequest("pageNumber must be at least 1 and pageSize must be between 1 and 100.");
+            }
+
+            var query = _context.DiningRooms.AsNoTracking().Include(d => d.Tables).AsQueryable();
+            query = sortBy.ToLowerInvariant() switch
+            {
+                "name" or "roomname" => descending ? query.OrderByDescending(d => d.RoomName) : query.OrderBy(d => d.RoomName),
+                "capacity" => descending ? query.OrderByDescending(d => d.Capacity) : query.OrderBy(d => d.Capacity),
+                "id" => descending ? query.OrderByDescending(d => d.DiningRoomId) : query.OrderBy(d => d.DiningRoomId),
+                _ => null
+            };
+            if (query == null)
+            {
+                return BadRequest("Unsupported dining room sort field.");
+            }
+
+            var totalCount = await query.CountAsync();
+            var rooms = await query.Skip((pageNumber - 1) * pageSize).Take(pageSize)
+                .Select(room => new DiningRoomResponseDto(
+                    room.DiningRoomId,
+                    room.RoomName,
+                    room.Capacity,
+                    room.Description,
+                    room.IsActive,
+                    room.Tables.Select(table => new RestaurantTableResponseDto(
+                        table.TableId,
+                        table.TableNumber,
+                        table.Capacity,
+                        table.Location,
+                        table.IsActive,
+                        table.DiningRoomId)).ToList()))
                 .ToListAsync();
 
-            return Ok(rooms);
+            return Ok(new { Items = rooms, PageNumber = pageNumber, PageSize = pageSize, TotalCount = totalCount });
         }
 
         // GET: api/DiningRooms/1
@@ -43,24 +82,42 @@ namespace GrootRestaurant.API.Controllers
                 return NotFound("Dining room not found.");
             }
 
-            return Ok(room);
+            return Ok(new DiningRoomResponseDto(
+                room.DiningRoomId,
+                room.RoomName,
+                room.Capacity,
+                room.Description,
+                room.IsActive,
+                room.Tables.Select(table => new RestaurantTableResponseDto(
+                    table.TableId,
+                    table.TableNumber,
+                    table.Capacity,
+                    table.Location,
+                    table.IsActive,
+                    table.DiningRoomId)).ToList()));
         }
 
         // POST: api/DiningRooms
         // Create a new dining room
         [HttpPost]
         public async Task<ActionResult<DiningRoom>> CreateDiningRoom(
-            DiningRoom room)
+            CreateDiningRoomDto request)
         {
             bool exists = await _context.DiningRooms
-                .AnyAsync(d => d.RoomName == room.RoomName);
+                .AnyAsync(d => d.RoomName == request.RoomName);
 
             if (exists)
             {
                 return BadRequest("Dining room name already exists.");
             }
 
-            room.DiningRoomId = 0;
+            var room = new DiningRoom
+            {
+                RoomName = request.RoomName.Trim(),
+                Capacity = request.Capacity,
+                Description = request.Description.Trim(),
+                IsActive = request.IsActive
+            };
 
             // Tables are added separately through RestaurantTables API
             room.Tables = new List<RestaurantTable>();
@@ -80,7 +137,7 @@ namespace GrootRestaurant.API.Controllers
         [HttpPut("{id}")]
         public async Task<IActionResult> UpdateDiningRoom(
             int id,
-            DiningRoom updatedRoom)
+            UpdateDiningRoomDto request)
         {
             var room = await _context.DiningRooms
                 .FirstOrDefaultAsync(d => d.DiningRoomId == id);
@@ -93,24 +150,30 @@ namespace GrootRestaurant.API.Controllers
             bool duplicate = await _context.DiningRooms
                 .AnyAsync(d =>
                     d.DiningRoomId != id &&
-                    d.RoomName == updatedRoom.RoomName);
+                    d.RoomName == request.RoomName);
 
             if (duplicate)
             {
                 return BadRequest("Dining room name already exists.");
             }
 
-            room.RoomName = updatedRoom.RoomName;
-            room.Capacity = updatedRoom.Capacity;
-            room.Description = updatedRoom.Description;
-            room.IsActive = updatedRoom.IsActive;
+            room.RoomName = request.RoomName.Trim();
+            room.Capacity = request.Capacity;
+            room.Description = request.Description.Trim();
+            room.IsActive = request.IsActive;
 
             await _context.SaveChangesAsync();
 
             return Ok(new
             {
                 Message = "Dining room updated successfully.",
-                DiningRoom = room
+                DiningRoom = new DiningRoomResponseDto(
+                    room.DiningRoomId,
+                    room.RoomName,
+                    room.Capacity,
+                    room.Description,
+                    room.IsActive,
+                    Array.Empty<RestaurantTableResponseDto>())
             });
         }
 

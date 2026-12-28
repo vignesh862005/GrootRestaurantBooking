@@ -1,6 +1,7 @@
 ﻿
 using System.Net;
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
 
 namespace GrootRestaurant.API.Middleware
 {
@@ -33,15 +34,22 @@ namespace GrootRestaurant.API.Middleware
                 }
 
                 context.Response.Clear();
-                context.Response.StatusCode =
-                    (int)HttpStatusCode.InternalServerError;
+                context.Response.StatusCode = ex switch
+                {
+                    ArgumentException => StatusCodes.Status400BadRequest,
+                    DbUpdateConcurrencyException => StatusCodes.Status409Conflict,
+                    DbUpdateException => StatusCodes.Status409Conflict,
+                    _ => StatusCodes.Status500InternalServerError
+                };
 
                 context.Response.ContentType = "application/json";
 
                 var response = new
                 {
-                    StatusCode = 500,
-                    Message = "An internal server error occurred."
+                    StatusCode = context.Response.StatusCode,
+                    Message = context.Response.StatusCode == StatusCodes.Status500InternalServerError
+                        ? "An internal server error occurred."
+                        : ex.Message
                 };
 
                 await context.Response.WriteAsync(

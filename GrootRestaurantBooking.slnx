@@ -1,3 +1,4 @@
 <Solution>
+  <Project Path="GrootRestaurant.API.Tests/GrootRestaurant.API.Tests.csproj" />
   <Project Path="GrootRestaurant.API/GrootRestaurant.API.csproj" />
 </Solution>

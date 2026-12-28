@@ -20,6 +20,7 @@ namespace GrootRestaurant.API.Models
         public string PhoneNumber { get; set; } = string.Empty;
 
         public DateTime CreatedAt { get; set; }
+        public string? IdentityUserId { get; set; }
         public ICollection<Reservation> Reservations { get; set; }
     = new List<Reservation>();
     }

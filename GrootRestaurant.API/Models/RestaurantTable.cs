@@ -19,7 +19,10 @@ namespace GrootRestaurant.API.Models
         [StringLength(50)]
         public string Location { get; set; } = string.Empty;
 
-        public bool IsActive { get; set; } = true; public int DiningRoomId { get; set; }
+        public bool IsActive { get; set; } = true;
+
+        [Range(1, int.MaxValue)]
+        public int DiningRoomId { get; set; }
 
         public DiningRoom? DiningRoom { get; set; }
     }

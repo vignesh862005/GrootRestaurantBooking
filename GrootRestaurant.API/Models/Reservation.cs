@@ -7,8 +7,10 @@ namespace GrootRestaurant.API.Models
     {
         public int ReservationId { get; set; }
 
+        [Range(1, int.MaxValue)]
         public int CustomerId { get; set; }
 
+        [Range(1, int.MaxValue)]
         public int TableId { get; set; }
 
         public DateTime ReservationDateTime { get; set; }

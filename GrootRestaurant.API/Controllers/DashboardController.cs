@@ -1,5 +1,6 @@
 ﻿
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
 using GrootRestaurant.API.Data;
 
@@ -7,6 +8,7 @@ namespace GrootRestaurant.API.Controllers
 {
     [ApiController]
     [Route("api/[controller]")]
+    [Authorize(Roles = "Admin")]
     public class DashboardController : ControllerBase
     {
         private readonly ApplicationDbContext _context;
@@ -26,6 +28,20 @@ namespace GrootRestaurant.API.Controllers
             {
                 TotalCustomers = count
             });
+        }
+
+        // GET: api/Dashboard/todays-reservations
+        [HttpGet("todays-reservations")]
+        public async Task<IActionResult> GetTodaysReservations()
+        {
+            var today = DateTime.UtcNow.Date;
+            var tomorrow = today.AddDays(1);
+
+            int count = await _context.Reservations.CountAsync(
+                reservation => reservation.ReservationDateTime >= today &&
+                    reservation.ReservationDateTime < tomorrow);
+
+            return Ok(new { TodaysReservations = count });
         }
 
         // GET: api/Dashboard/diningrooms-count
@@ -147,6 +163,9 @@ namespace GrootRestaurant.API.Controllers
                     .CountAsync(r => r.Status == "Confirmed"),
                 CancelledReservations = await _context.Reservations
                     .CountAsync(r => r.Status == "Cancelled"),
+                TodaysReservations = await _context.Reservations.CountAsync(
+                    reservation => reservation.ReservationDateTime >= DateTime.UtcNow.Date &&
+                        reservation.ReservationDateTime < DateTime.UtcNow.Date.AddDays(1)),
                 CompletedReservations = await _context.Reservations
                     .CountAsync(r => r.Status == "Completed")
             };

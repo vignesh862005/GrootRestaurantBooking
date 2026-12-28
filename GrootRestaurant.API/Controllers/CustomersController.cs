@@ -1,13 +1,17 @@
 ﻿
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
 using GrootRestaurant.API.Models;
 using GrootRestaurant.API.Data;
+using GrootRestaurant.API.DTOs.Customers;
+using GrootRestaurant.API.DTOs.Reservations;
 
 namespace GrootRestaurant.API.Controllers
 {
     [ApiController]
     [Route("api/[controller]")]
+    [Authorize(Roles = "Admin")]
     public class CustomersController : ControllerBase
     {
         private readonly ApplicationDbContext _context;
@@ -22,12 +26,43 @@ namespace GrootRestaurant.API.Controllers
         // Get all customers
         // =====================================
         [HttpGet]
-        public async Task<IActionResult> GetCustomers()
+        public async Task<IActionResult> GetCustomers(
+            int pageNumber = 1,
+            int pageSize = 10,
+            string sortBy = "id",
+            bool descending = false)
         {
-            var customers = await _context.Customers
+            if (pageNumber < 1 || pageSize < 1 || pageSize > 100)
+            {
+                return BadRequest("pageNumber must be at least 1 and pageSize must be between 1 and 100.");
+            }
+
+            var query = _context.Customers.AsNoTracking();
+            query = sortBy.ToLowerInvariant() switch
+            {
+                "name" or "fullname" => descending ? query.OrderByDescending(c => c.FullName) : query.OrderBy(c => c.FullName),
+                "email" => descending ? query.OrderByDescending(c => c.Email) : query.OrderBy(c => c.Email),
+                "createdat" => descending ? query.OrderByDescending(c => c.CreatedAt) : query.OrderBy(c => c.CreatedAt),
+                "id" => descending ? query.OrderByDescending(c => c.CustomerId) : query.OrderBy(c => c.CustomerId),
+                _ => null
+            };
+            if (query == null)
+            {
+                return BadRequest("Unsupported customer sort field.");
+            }
+
+            var totalCount = await query.CountAsync();
+            var customers = await query.Skip((pageNumber - 1) * pageSize)
+                .Take(pageSize)
+                .Select(customer => new CustomerResponseDto(
+                    customer.CustomerId,
+                    customer.FullName,
+                    customer.Email,
+                    customer.PhoneNumber,
+                    customer.CreatedAt))
                 .ToListAsync();
 
-            return Ok(customers);
+            return Ok(new { Items = customers, PageNumber = pageNumber, PageSize = pageSize, TotalCount = totalCount });
         }
 
         // =====================================
@@ -45,7 +80,12 @@ namespace GrootRestaurant.API.Controllers
                 return NotFound("Customer not found.");
             }
 
-            return Ok(customer);
+            return Ok(new CustomerResponseDto(
+                customer.CustomerId,
+                customer.FullName,
+                customer.Email,
+                customer.PhoneNumber,
+                customer.CreatedAt));
         }
 
         // =====================================
@@ -54,26 +94,32 @@ namespace GrootRestaurant.API.Controllers
         // =====================================
         [HttpPost]
         public async Task<IActionResult> CreateCustomer(
-            Customer customer)
+            CreateCustomerDto request)
         {
-            if (string.IsNullOrWhiteSpace(customer.FullName) ||
-                string.IsNullOrWhiteSpace(customer.Email) ||
-                string.IsNullOrWhiteSpace(customer.PhoneNumber))
+            var normalizedEmail = request.Email.Trim().ToLowerInvariant();
+            if (string.IsNullOrWhiteSpace(request.FullName) ||
+                string.IsNullOrWhiteSpace(normalizedEmail) ||
+                string.IsNullOrWhiteSpace(request.PhoneNumber))
             {
                 return BadRequest(
                     "All customer details are required.");
             }
 
             bool emailExists = await _context.Customers
-                .AnyAsync(c => c.Email == customer.Email);
+                .AnyAsync(c => c.Email.ToLower() == normalizedEmail);
 
             if (emailExists)
             {
                 return BadRequest("Email already exists.");
             }
 
-            customer.CustomerId = 0;
-            customer.CreatedAt = DateTime.UtcNow;
+            var customer = new Customer
+            {
+                FullName = request.FullName.Trim(),
+                Email = normalizedEmail,
+                PhoneNumber = request.PhoneNumber.Trim(),
+                CreatedAt = DateTime.UtcNow
+            };
 
             _context.Customers.Add(customer);
 
@@ -92,7 +138,7 @@ namespace GrootRestaurant.API.Controllers
         [HttpPut("{id}")]
         public async Task<IActionResult> UpdateCustomer(
             int id,
-            Customer updatedCustomer)
+            UpdateCustomerDto request)
         {
             var customer = await _context.Customers
                 .FindAsync(id);
@@ -102,9 +148,10 @@ namespace GrootRestaurant.API.Controllers
                 return NotFound("Customer not found.");
             }
 
-            if (string.IsNullOrWhiteSpace(updatedCustomer.FullName) ||
-                string.IsNullOrWhiteSpace(updatedCustomer.Email) ||
-                string.IsNullOrWhiteSpace(updatedCustomer.PhoneNumber))
+            var normalizedEmail = request.Email.Trim().ToLowerInvariant();
+            if (string.IsNullOrWhiteSpace(request.FullName) ||
+                string.IsNullOrWhiteSpace(normalizedEmail) ||
+                string.IsNullOrWhiteSpace(request.PhoneNumber))
             {
                 return BadRequest(
                     "All customer details are required.");
@@ -113,23 +160,28 @@ namespace GrootRestaurant.API.Controllers
             bool emailExists = await _context.Customers
                 .AnyAsync(c =>
                     c.CustomerId != id &&
-                    c.Email == updatedCustomer.Email);
+                    c.Email.ToLower() == normalizedEmail);
 
             if (emailExists)
             {
                 return BadRequest("Email already exists.");
             }
 
-            customer.FullName = updatedCustomer.FullName;
-            customer.Email = updatedCustomer.Email;
-            customer.PhoneNumber = updatedCustomer.PhoneNumber;
+            customer.FullName = request.FullName.Trim();
+            customer.Email = normalizedEmail;
+            customer.PhoneNumber = request.PhoneNumber.Trim();
 
             await _context.SaveChangesAsync();
 
             return Ok(new
             {
                 Message = "Customer updated successfully.",
-                Customer = customer
+                Customer = new CustomerResponseDto(
+                    customer.CustomerId,
+                    customer.FullName,
+                    customer.Email,
+                    customer.PhoneNumber,
+                    customer.CreatedAt)
             });
         }
 
@@ -176,7 +228,17 @@ namespace GrootRestaurant.API.Controllers
                 return NotFound("Customer not found.");
             }
 
-            return Ok(customer.Reservations);
+            return Ok(customer.Reservations.Select(reservation =>
+                new ReservationResponseDto(
+                    reservation.ReservationId,
+                    reservation.CustomerId,
+                    customer.FullName,
+                    reservation.TableId,
+                    reservation.RestaurantTable?.TableNumber,
+                    reservation.ReservationDateTime,
+                    reservation.NumberOfGuests,
+                    reservation.Status,
+                    reservation.CreatedAt)));
         }
     }
 }
